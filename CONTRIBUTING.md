@@ -16,7 +16,12 @@ Press F5 in VS Code to start an Extension Development Host with `test/fixtures` 
 
 ## Releasing
 
+Releases are published by GitHub Actions (`.github/workflows/release.yml`) using Marketplace trusted
+publishing, so no token is needed:
+
 ```sh
-npx vsce publish patch   # or minor / major: bumps the version, commits, tags and publishes
-git push --follow-tags
+npm version patch        # or minor / major: bumps package.json, commits and tags vX.Y.Z
+git push --follow-tags   # the tag starts the Release workflow
 ```
+
+The workflow runs the tests, publishes to the Marketplace and attaches the `.vsix` to a GitHub Release.

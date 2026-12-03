@@ -1,0 +1,50 @@
+name: Release
+
+# Publishes to the VS Code Marketplace when a version tag is pushed, e.g. after `npm version patch`
+# and `git push --follow-tags`. Authenticates with Marketplace trusted publishing (OIDC), so no
+# token is stored. The publisher's trusted publishing policy must name this workflow file.
+
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the GitHub Release
+      id-token: write # request the OIDC token for the Marketplace
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - run: npm ci
+
+      - name: Check the tag matches package.json
+        run: |
+          version="v$(node -p "require('./package.json').version")"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+
+      - run: npm test
+      - run: npm run verify:dotnet
+
+      - name: Package
+        run: npx vsce package --out extension.vsix
+
+      - name: Publish to the VS Code Marketplace
+        run: npx vsce publish --oidc --packagePath extension.vsix
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv extension.vsix "json-to-csharp-records-$GITHUB_REF_NAME.vsix"
+          gh release create "$GITHUB_REF_NAME" "json-to-csharp-records-$GITHUB_REF_NAME.vsix" --generate-notes
