@@ -3,8 +3,29 @@
   "displayName": "JSON to C# Records",
   "description": "Generate C# records (Types.cs) from a JSON file, inferring types and nullability from the data.",
   "version": "0.1.0",
-  "publisher": "local",
+  "publisher": "danielagg",
   "license": "MIT",
+  "icon": "images/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/danielagg/vs-code-json-to-c--type-def-extension.git"
+  },
+  "bugs": {
+    "url": "https://github.com/danielagg/vs-code-json-to-c--type-def-extension/issues"
+  },
+  "homepage": "https://github.com/danielagg/vs-code-json-to-c--type-def-extension#readme",
+  "keywords": [
+    "json",
+    "csharp",
+    "c#",
+    "records",
+    "system.text.json",
+    "codegen"
+  ],
+  "galleryBanner": {
+    "color": "#4A3FB5",
+    "theme": "dark"
+  },
   "engines": {
     "vscode": "^1.90.0"
   },
@@ -63,19 +84,28 @@
         },
         "jsonToCSharp.collectionType": {
           "type": "string",
-          "enum": ["IReadOnlyList", "List"],
+          "enum": [
+            "IReadOnlyList",
+            "List"
+          ],
           "default": "IReadOnlyList",
           "description": "Collection type used for JSON arrays."
         },
         "jsonToCSharp.fractionalNumberType": {
           "type": "string",
-          "enum": ["double", "decimal"],
+          "enum": [
+            "double",
+            "decimal"
+          ],
           "default": "double",
           "description": "C# type used for numbers with a fractional part."
         },
         "jsonToCSharp.dateType": {
           "type": "string",
-          "enum": ["DateTime", "DateTimeOffset"],
+          "enum": [
+            "DateTime",
+            "DateTimeOffset"
+          ],
           "default": "DateTime",
           "description": "C# type used for ISO 8601 date strings."
         },
@@ -93,11 +123,12 @@
     }
   },
   "scripts": {
+    "vscode:prepublish": "npm run compile",
     "compile": "tsc -p .",
     "watch": "tsc -watch -p .",
     "test": "npm run compile && node --test \"out/test/**/*.test.js\"",
     "verify:dotnet": "npm run compile && node scripts/verify-dotnet.mjs",
-    "package": "npx @vscode/vsce package"
+    "package": "vsce package"
   },
   "dependencies": {
     "jsonc-parser": "^3.3.1"
@@ -105,6 +136,7 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^4.1.1",
     "typescript": "^5.6.0"
   }
 }

@@ -1,4 +1,5 @@
 .vscode/**
+CONTRIBUTING.md
 src/**
 test/**
 scripts/**

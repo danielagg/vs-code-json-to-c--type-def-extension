@@ -1,49 +1,114 @@
 # JSON to C# Records
 
-A VS Code extension that turns a JSON file into `Types.cs`: C# positional records meant to be read with
-`JsonSerializer.Deserialize<Root>(json, JsonSerializerOptions.Web)`.
+Turn a JSON file into C# records in one click. Types and nullability are worked out from the data
+itself, and the result is ready for `System.Text.Json` with `JsonSerializerOptions.Web`.
 
-The JSON file is the complete truth. Types and nullability come only from the values in the file.
-
-## Use
+## Usage
 
 Right-click a `.json` file in the Explorer or in the editor and choose **Generate C# Records (Types.cs)**.
-You can also run it from the Command Palette. `Types.cs` is written next to the JSON file, and you are
-asked before an existing one is overwritten.
+It is also in the Command Palette as **JSON to C#: Generate C# Records (Types.cs)**.
 
-## Rules
+`Types.cs` is written next to the JSON file. If it already exists, you are asked before it is overwritten.
+
+Then read the file with:
+
+```csharp
+var root = JsonSerializer.Deserialize<Root>(json, JsonSerializerOptions.Web);
+```
+
+## Example
+
+This JSON:
+
+```json
+{
+  "customers": [
+    { "id": "C001", "name": "Ada" }
+  ],
+  "orders": [
+    {
+      "id": "O1001",
+      "customerId": "C001",
+      "placedAt": "2026-01-02T10:00:00Z",
+      "items": [{ "productId": "P100", "quantity": 2 }]
+    },
+    { "id": "O1002", "customerId": null, "placedAt": null, "items": null }
+  ]
+}
+```
+
+becomes:
+
+```csharp
+using System;
+using System.Collections.Generic;
+
+public record Root(
+    IReadOnlyList<Customers> Customers,
+    IReadOnlyList<Orders> Orders);
+
+public record Customers(
+    string Id,
+    string Name);
+
+public record Orders(
+    string Id,
+    string? CustomerId,
+    DateTime? PlacedAt,
+    IReadOnlyList<Items>? Items);
+
+public record Items(
+    string ProductId,
+    int Quantity);
+```
+
+## How types are chosen
+
+The JSON file is treated as the complete truth: types come only from the values in it.
 
 | In the file | C# |
 |---|---|
-| `1`, `2` | `int` (`long` past `int`'s range) |
-| `1`, `"1"` | `int`, since Web options read numbers from strings |
-| `1`, `"1"`, `"One"` | `JsonElement` |
+| `1`, `2` | `int` (`long` if too large for `int`) |
 | `8.0`, `12.5` | `double` (or `decimal`, see settings) |
+| `1` and `"1"` | `int`, since `JsonSerializerOptions.Web` reads numbers from strings |
+| `1`, `"1"` and `"One"` | `JsonElement` |
 | only strings, even `"1"` | `string` |
-| only ISO 8601 dates / only GUIDs | `DateTime` / `Guid` |
-| `true`, `"true"` | `JsonElement`, since Web options do not read bools from strings |
-| any value plus `null`, or a property missing from some objects | the type with `?` |
-| `[]` only, `null` only, or mixed objects/arrays/primitives | `JsonElement` |
+| only ISO 8601 dates | `DateTime` |
+| only GUIDs | `Guid` |
+| `true` and `"true"` | `JsonElement`, since numbers can be read from strings but booleans cannot |
+| any value plus `null`, or a property missing from some objects | the same type with `?` |
+| `[]` only, `null` only, or a mix of objects, arrays and plain values | `JsonElement` |
 
-- Records are named after their JSON key in PascalCase (`customers` → `Customers`). The root is `Root`.
-- Objects under the same key with the same shape share one record. A different shape under the same
-  key gets the parent's name as a prefix (`WishlistsItems`).
-- `[property: JsonPropertyName("...")]` is added only when the Web naming policy (camelCase,
-  case-insensitive) would not match the key, as with `first_name`, `user-id` or `2fa`.
-- The JSON must be strict: no comments and no trailing commas, the same as `JsonSerializerOptions.Web`.
+### Naming
+
+- Records are named after their JSON key in PascalCase (`customers` → `Customers`). The top-level record is `Root`.
+- Objects under the same key with the same shape share one record. A different shape under the same key
+  gets the parent's name as a prefix, e.g. `WishlistsItems`.
+- `[property: JsonPropertyName("...")]` is added only when the default naming would not match the key,
+  as with `first_name`, `user-id` or `2fa`.
+- Keys that differ only in case (`id`, `Id`) become one property, because `JsonSerializerOptions.Web`
+  matches names case-insensitively.
+
+## Requirements
+
+- The generated code uses nullable annotations (`string?`), so enable them in your project:
+  `<Nullable>enable</Nullable>`.
+- `JsonSerializerOptions.Web` needs .NET 9 or later.
+- The JSON must be strict: no comments and no trailing commas. `JsonSerializerOptions.Web` rejects them too.
 
 ## Settings
 
-`jsonToCSharp.outputFileName`, `rootTypeName`, `namespace`, `collectionType` (`IReadOnlyList`/`List`),
-`fractionalNumberType` (`double`/`decimal`), `dateType` (`DateTime`/`DateTimeOffset`), `detectDates`, `detectGuids`.
+| Setting | Default | |
+|---|---|---|
+| `jsonToCSharp.outputFileName` | `Types.cs` | File written next to the JSON file |
+| `jsonToCSharp.rootTypeName` | `Root` | Name of the top-level record |
+| `jsonToCSharp.namespace` | *(none)* | File-scoped namespace |
+| `jsonToCSharp.collectionType` | `IReadOnlyList` | `IReadOnlyList` or `List` |
+| `jsonToCSharp.fractionalNumberType` | `double` | `double` or `decimal` |
+| `jsonToCSharp.dateType` | `DateTime` | `DateTime` or `DateTimeOffset` |
+| `jsonToCSharp.detectDates` | `true` | Map ISO 8601 date strings to the date type |
+| `jsonToCSharp.detectGuids` | `true` | Map GUID strings to `Guid` |
 
-## Develop
+## License
 
-```sh
-npm install
-npm test               # unit tests for the generator
-npm run verify:dotnet  # compiles generated C# for every test/fixtures/*.json and deserializes it (needs the .NET 10 SDK)
-npm run package        # builds a .vsix
-```
-
-Press F5 in VS Code to start an Extension Development Host with `test/fixtures` open.
+[MIT](LICENSE)
