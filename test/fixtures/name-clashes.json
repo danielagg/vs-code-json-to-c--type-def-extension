@@ -1,0 +1,10 @@
+{
+  "dateTime": "2026-01-01T00:00:00Z",
+  "created": "2026-01-01",
+  "guid": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+  "id": "3f2504e0-4f89-11d3-9a0c-0305e82c3302",
+  "items": { "items": [1, 2] },
+  "first_name": "a",
+  "firstName": "b",
+  "decimals": [0.1, "0.2", 3]
+}

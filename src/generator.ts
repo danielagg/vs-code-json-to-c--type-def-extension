@@ -1,0 +1,472 @@
+import { Node, ParseError, parseTree, printParseErrorCode } from 'jsonc-parser';
+
+/**
+ * Turns a JSON document into C# positional records.
+ *
+ * The JSON file is treated as the complete truth: every type and every `?` is derived
+ * only from the values present in the file, and the rules mirror what
+ * `System.Text.Json` accepts with `JsonSerializerOptions.Web`
+ * (camelCase, case-insensitive names, numbers readable from strings).
+ */
+
+export interface GeneratorOptions {
+  rootTypeName: string;
+  namespace: string;
+  collectionType: 'IReadOnlyList' | 'List';
+  fractionalNumberType: 'double' | 'decimal';
+  dateType: 'DateTime' | 'DateTimeOffset';
+  detectDates: boolean;
+  detectGuids: boolean;
+}
+
+export const defaultOptions: GeneratorOptions = {
+  rootTypeName: 'Root',
+  namespace: '',
+  collectionType: 'IReadOnlyList',
+  fractionalNumberType: 'double',
+  dateType: 'DateTime',
+  detectDates: true,
+  detectGuids: true,
+};
+
+export interface GenerateResult {
+  /** The generated C# source. */
+  code: string;
+  /** The C# type to deserialize the whole document into, e.g. `Root` or `IReadOnlyList<Root>`. */
+  rootType: string;
+}
+
+export interface JsonSyntaxIssue {
+  message: string;
+  offset: number;
+  length: number;
+}
+
+export class JsonSyntaxError extends Error {
+  constructor(public readonly issues: JsonSyntaxIssue[]) {
+    super(`The file is not valid JSON: ${issues[0]?.message ?? 'empty document'}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Observation: walk the JSON and record everything seen at each position.
+// ---------------------------------------------------------------------------
+
+/** Facts about a set of numbers (from JSON numbers or numeric strings), based on their raw text. */
+interface NumberFacts {
+  anyFraction: boolean; // contains '.' or an exponent: STJ refuses these for int/long
+  allInt32: boolean;
+  allInt64: boolean;
+  allDecimal: boolean;
+  allDouble: boolean; // finite as double
+}
+
+interface StringFacts {
+  allNumeric: boolean;
+  numeric: NumberFacts;
+  allDate: boolean;
+  allGuid: boolean;
+}
+
+interface PropertySlot {
+  jsonName: string;
+  present: number;
+  values: Observed;
+}
+
+interface ObjectFacts {
+  count: number;
+  props: Map<string, PropertySlot>; // insertion order = first appearance
+}
+
+interface ArrayFacts {
+  count: number;
+  items: Observed;
+}
+
+/** Everything observed at one structural position (a property path or array element). */
+class Observed {
+  nulls = 0;
+  bools = 0;
+  numbers: NumberFacts | null = null;
+  strings: StringFacts | null = null;
+  object: ObjectFacts | null = null;
+  array: ArrayFacts | null = null;
+
+  add(node: Node, text: string): void {
+    switch (node.type) {
+      case 'null':
+        this.nulls++;
+        break;
+      case 'boolean':
+        this.bools++;
+        break;
+      case 'number':
+        this.numbers = mergeNumberFacts(this.numbers, numberFacts(text.substr(node.offset, node.length)));
+        break;
+      case 'string':
+        this.strings = mergeStringFacts(this.strings, stringFacts(node.value as string));
+        break;
+      case 'object': {
+        const obj = (this.object ??= { count: 0, props: new Map() });
+        obj.count++;
+        const seenHere = new Set<string>();
+        for (const prop of node.children ?? []) {
+          const [keyNode, valueNode] = prop.children ?? [];
+          if (!keyNode || !valueNode) continue;
+          const key = keyNode.value as string;
+          let slot = obj.props.get(key);
+          if (!slot) {
+            slot = { jsonName: key, present: 0, values: new Observed() };
+            obj.props.set(key, slot);
+          }
+          if (!seenHere.has(key)) {
+            slot.present++;
+            seenHere.add(key);
+          }
+          slot.values.add(valueNode, text);
+        }
+        break;
+      }
+      case 'array': {
+        const arr = (this.array ??= { count: 0, items: new Observed() });
+        arr.count++;
+        for (const item of node.children ?? []) arr.items.add(item, text);
+        break;
+      }
+    }
+  }
+}
+
+const JSON_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+const INTEGER = /^-?\d+$/;
+const INT32_MIN = -(2n ** 31n);
+const INT32_MAX = 2n ** 31n - 1n;
+const INT64_MIN = -(2n ** 63n);
+const INT64_MAX = 2n ** 63n - 1n;
+const DECIMAL_MAX = 79228162514264337593543950335;
+
+function numberFacts(raw: string): NumberFacts {
+  const value = Number(raw);
+  const allDouble = Number.isFinite(value);
+  const allDecimal = allDouble && Math.abs(value) <= DECIMAL_MAX;
+  if (INTEGER.test(raw)) {
+    const big = BigInt(raw);
+    return {
+      anyFraction: false,
+      allInt32: big >= INT32_MIN && big <= INT32_MAX,
+      allInt64: big >= INT64_MIN && big <= INT64_MAX,
+      allDecimal,
+      allDouble,
+    };
+  }
+  return { anyFraction: true, allInt32: false, allInt64: false, allDecimal, allDouble };
+}
+
+function mergeNumberFacts(a: NumberFacts | null, b: NumberFacts): NumberFacts {
+  if (!a) return b;
+  return {
+    anyFraction: a.anyFraction || b.anyFraction,
+    allInt32: a.allInt32 && b.allInt32,
+    allInt64: a.allInt64 && b.allInt64,
+    allDecimal: a.allDecimal && b.allDecimal,
+    allDouble: a.allDouble && b.allDouble,
+  };
+}
+
+const NO_NUMBER: NumberFacts = { anyFraction: false, allInt32: true, allInt64: true, allDecimal: true, allDouble: true };
+
+function stringFacts(value: string): StringFacts {
+  const numeric = JSON_NUMBER.test(value);
+  return {
+    allNumeric: numeric,
+    numeric: numeric ? numberFacts(value) : NO_NUMBER,
+    allDate: isIsoDate(value),
+    allGuid: GUID.test(value),
+  };
+}
+
+function mergeStringFacts(a: StringFacts | null, b: StringFacts): StringFacts {
+  if (!a) return b;
+  return {
+    allNumeric: a.allNumeric && b.allNumeric,
+    numeric: mergeNumberFacts(a.numeric, b.numeric),
+    allDate: a.allDate && b.allDate,
+    allGuid: a.allGuid && b.allGuid,
+  };
+}
+
+const GUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const ISO_DATE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,7})?)?(?:Z|[+-](\d{2}):(\d{2}))?)?$/;
+
+/** A conservative subset of the ISO 8601 forms System.Text.Json parses as DateTime/DateTimeOffset. */
+function isIsoDate(value: string): boolean {
+  const m = ISO_DATE.exec(value);
+  if (!m) return false;
+  const [, y, mo, d, h, mi, s, oh, om] = m;
+  const year = +y;
+  const month = +mo;
+  const day = +d;
+  if (year < 1 || month < 1 || month > 12 || day < 1) return false;
+  const daysInMonth = new Date(Date.UTC(2000, month, 0)).getUTCDate(); // leap-year agnostic upper bound
+  if (day > daysInMonth) return false;
+  if (month === 2 && day === 29 && !(year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0))) return false;
+  if (h !== undefined && (+h > 23 || +mi > 59)) return false;
+  if (s !== undefined && +s > 59) return false;
+  if (oh !== undefined && (+oh > 14 || +om > 59)) return false;
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// 2. Resolution: decide C# types and records.
+// ---------------------------------------------------------------------------
+
+interface RecordProperty {
+  csName: string;
+  jsonName: string;
+  type: string;
+  needsAttribute: boolean;
+}
+
+interface RecordDef {
+  name: string;
+  properties: RecordProperty[];
+  signature: string;
+}
+
+/** Type names that would shadow the framework types the generated code relies on. */
+const RESERVED_TYPE_NAMES = new Set([
+  'System', 'Collections', 'Generic', 'Text', 'Json', 'Serialization',
+  'IReadOnlyList', 'List', 'JsonElement', 'JsonPropertyName', 'JsonPropertyNameAttribute',
+  'DateTime', 'DateTimeOffset', 'Guid', 'Object', 'String', 'Boolean',
+  'Int32', 'Int64', 'Double', 'Decimal', 'Nullable',
+]);
+
+/** Members every record already has; a property with one of these names would not compile. */
+const RESERVED_MEMBER_NAMES = new Set([
+  'EqualityContract', 'Equals', 'GetHashCode', 'ToString', 'PrintMembers',
+  'Deconstruct', 'GetType', 'MemberwiseClone', 'Finalize', 'ReferenceEquals', 'Clone',
+]);
+
+class Resolver {
+  /** Records in output order; null marks a slot whose record turned out to be a duplicate. */
+  private readonly slots: (RecordDef | null)[] = [];
+  private readonly byName = new Map<string, RecordDef>();
+  /** "JsonName#signature" -> record name, so identical shapes under the same JSON name share a record. */
+  private readonly byShape = new Map<string, string>();
+  readonly usings = new Set<string>();
+  readonly warnings: string[] = [];
+
+  constructor(private readonly options: GeneratorOptions) {}
+
+  records(): RecordDef[] {
+    return this.slots.filter((r): r is RecordDef => r !== null);
+  }
+
+  /** The non-nullable C# type for the values observed at a position. */
+  typeOf(obs: Observed, nameHint: string, parentName: string): string {
+    const kinds =
+      (obs.bools > 0 ? 1 : 0) +
+      (obs.numbers ? 1 : 0) +
+      (obs.strings ? 1 : 0) +
+      (obs.object ? 1 : 0) +
+      (obs.array ? 1 : 0);
+
+    if (kinds === 0) return this.jsonElement(); // only nulls, or no values at all (e.g. `[]`)
+
+    if (kinds === 1) {
+      if (obs.bools > 0) return 'bool';
+      if (obs.numbers) return this.numberType(obs.numbers) ?? this.jsonElement();
+      if (obs.strings) return this.stringType(obs.strings);
+      if (obs.object) return this.recordFor(obs.object, nameHint, parentName);
+      if (obs.array) return this.listOf(obs.array, nameHint, parentName);
+    }
+
+    // Numbers mixed with strings: JsonSerializerOptions.Web reads numbers from strings,
+    // so this still works as long as every string is a plain number.
+    if (kinds === 2 && obs.numbers && obs.strings && obs.strings.allNumeric) {
+      return this.numberType(mergeNumberFacts(obs.numbers, obs.strings.numeric)) ?? this.jsonElement();
+    }
+
+    return this.jsonElement();
+  }
+
+  private jsonElement(): string {
+    this.usings.add('System.Text.Json');
+    return 'JsonElement';
+  }
+
+  private numberType(n: NumberFacts): string | null {
+    if (!n.anyFraction) {
+      if (n.allInt32) return 'int';
+      if (n.allInt64) return 'long';
+      if (n.allDecimal) return 'decimal';
+      return n.allDouble ? 'double' : null;
+    }
+    if (this.options.fractionalNumberType === 'decimal' && n.allDecimal) return 'decimal';
+    if (n.allDouble) return 'double';
+    return n.allDecimal ? 'decimal' : null;
+  }
+
+  private stringType(s: StringFacts): string {
+    if (this.options.detectDates && s.allDate) {
+      this.usings.add('System');
+      return this.options.dateType;
+    }
+    if (this.options.detectGuids && s.allGuid) {
+      this.usings.add('System');
+      return 'Guid';
+    }
+    return 'string';
+  }
+
+  private listOf(arr: ArrayFacts, nameHint: string, parentName: string): string {
+    const item = this.typeOf(arr.items, nameHint, parentName) + (arr.items.nulls > 0 ? '?' : '');
+    this.usings.add('System.Collections.Generic');
+    return `${this.options.collectionType}<${item}>`;
+  }
+
+  /** Builds (or reuses) the record for an object position and returns its name. */
+  recordFor(obj: ObjectFacts, nameHint: string, parentName: string): string {
+    const desired = toIdentifier(nameHint, 'Type');
+    const slot = this.slots.length;
+    this.slots.push(null); // reserve the position so parents are emitted before children
+
+    const properties: RecordProperty[] = [];
+    const usedMembers = new Set<string>();
+    const caseInsensitiveJsonNames = new Map<string, string>();
+
+    for (const prop of obj.props.values()) {
+      let csName = toIdentifier(prop.jsonName, 'Property');
+      if (RESERVED_MEMBER_NAMES.has(csName)) csName += 'Value';
+      csName = uniqueName(csName, usedMembers);
+      usedMembers.add(csName);
+
+      const lower = prop.jsonName.toLowerCase();
+      const clash = caseInsensitiveJsonNames.get(lower);
+      if (clash !== undefined) {
+        this.warnings.push(
+          `"${clash}" and "${prop.jsonName}" differ only in case; JsonSerializerOptions.Web matches names case-insensitively, so deserializing ${desired} will fail.`,
+        );
+      }
+      caseInsensitiveJsonNames.set(lower, prop.jsonName);
+
+      const nullable = prop.values.nulls > 0 || prop.present < obj.count;
+      const type = this.typeOf(prop.values, prop.jsonName, desired) + (nullable ? '?' : '');
+      // Web options use a camelCase policy and case-insensitive matching, so an attribute
+      // is only needed when the C# name differs from the JSON name by more than case.
+      const needsAttribute = csName.toLowerCase() !== prop.jsonName.toLowerCase();
+      if (needsAttribute) this.usings.add('System.Text.Json.Serialization');
+      properties.push({ csName, jsonName: prop.jsonName, type, needsAttribute });
+    }
+
+    const signature = properties.map((p) => `${p.jsonName}:${p.type}`).join('|');
+    const memberNames = new Set(properties.map((p) => p.csName));
+
+    // Same JSON name and same shape: reuse the record.
+    const shapeKey = `${desired}#${signature}`;
+    const existing = this.byShape.get(shapeKey);
+    if (existing) return existing;
+
+    // Otherwise pick a free name: Name, ParentName, Name2, Name3, ...
+    const isFree = (n: string) => !this.byName.has(n) && !RESERVED_TYPE_NAMES.has(n) && !memberNames.has(n);
+    let name = desired;
+    if (!isFree(name)) {
+      const prefixed = parentName + desired;
+      if (parentName && isFree(prefixed)) {
+        name = prefixed;
+      } else {
+        let i = 2;
+        while (!isFree(`${desired}${i}`)) i++;
+        name = `${desired}${i}`;
+      }
+    }
+
+    const record: RecordDef = { name, properties, signature };
+    this.byName.set(name, record);
+    this.byShape.set(shapeKey, name);
+    this.slots[slot] = record;
+    return name;
+  }
+}
+
+/** PascalCases a JSON name into a valid C# identifier. */
+function toIdentifier(raw: string, fallback: string): string {
+  const parts = raw.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  let id = parts.map((p) => p[0].toUpperCase() + p.slice(1)).join('');
+  if (!id) id = fallback;
+  if (/^\p{N}/u.test(id)) id = '_' + id;
+  return id;
+}
+
+function uniqueName(name: string, used: Set<string>): string {
+  if (!used.has(name)) return name;
+  let i = 2;
+  while (used.has(`${name}${i}`)) i++;
+  return `${name}${i}`;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Emission.
+// ---------------------------------------------------------------------------
+
+function emit(records: RecordDef[], usings: Set<string>, rootType: string, warnings: string[], options: GeneratorOptions): string {
+  const lines: string[] = ['// <auto-generated />', '#nullable enable', ''];
+
+  const sortedUsings = [...usings].sort();
+  for (const u of sortedUsings) lines.push(`using ${u};`);
+  if (sortedUsings.length) lines.push('');
+
+  if (options.namespace.trim()) {
+    lines.push(`namespace ${options.namespace.trim()};`, '');
+  }
+
+  lines.push(`// Deserialize with: JsonSerializer.Deserialize<${rootType}>(json, JsonSerializerOptions.Web)`);
+  for (const w of warnings) lines.push(`// Warning: ${w}`);
+  lines.push('');
+
+  records.forEach((record, i) => {
+    if (i > 0) lines.push('');
+    if (record.properties.length === 0) {
+      lines.push(`public record ${record.name}();`);
+      return;
+    }
+    lines.push(`public record ${record.name}(`);
+    record.properties.forEach((p, j) => {
+      const attribute = p.needsAttribute ? `[property: JsonPropertyName(${JSON.stringify(p.jsonName)})] ` : '';
+      const end = j === record.properties.length - 1 ? ');' : ',';
+      lines.push(`    ${attribute}${p.type} ${p.csName}${end}`);
+    });
+  });
+
+  return lines.join('\n') + '\n';
+}
+
+// ---------------------------------------------------------------------------
+// Entry point.
+// ---------------------------------------------------------------------------
+
+export function generate(json: string, partialOptions: Partial<GeneratorOptions> = {}): GenerateResult {
+  const options: GeneratorOptions = { ...defaultOptions, ...partialOptions };
+  if (!options.rootTypeName.trim()) options.rootTypeName = defaultOptions.rootTypeName;
+
+  // Parse strictly: JsonSerializerOptions.Web rejects comments and trailing commas too.
+  const errors: ParseError[] = [];
+  const root = parseTree(json, errors, { disallowComments: true, allowTrailingComma: false });
+  if (errors.length || !root) {
+    throw new JsonSyntaxError(
+      errors.length
+        ? errors.map((e) => ({ message: printParseErrorCode(e.error), offset: e.offset, length: e.length }))
+        : [{ message: 'The document is empty.', offset: 0, length: 0 }],
+    );
+  }
+
+  const observed = new Observed();
+  observed.add(root, json);
+
+  const resolver = new Resolver(options);
+  const rootType = resolver.typeOf(observed, options.rootTypeName, '') + (observed.nulls > 0 ? '?' : '');
+  const code = emit(resolver.records(), resolver.usings, rootType, resolver.warnings, options);
+  return { code, rootType };
+}

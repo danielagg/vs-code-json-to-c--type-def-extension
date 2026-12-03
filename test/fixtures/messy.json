@@ -1,0 +1,26 @@
+{
+  "quantities": [
+    { "quantity": 1, "price": "2.5", "count": "3", "flag": true, "code": 7 },
+    { "quantity": "1", "price": 4, "count": "x", "flag": "true", "code": 3000000000 },
+    { "quantity": "One", "price": 1e3, "extra": { "a": 1 } }
+  ],
+  "first_name": "Ada",
+  "user-id": 42,
+  "class": "keyword",
+  "2fa": false,
+  "toString": "reserved member",
+  "empty": [],
+  "nothing": null,
+  "nested": [[1, 2], [3, null]],
+  "mixedItems": [1, "a", { "b": 2 }],
+  "guids": ["3F2504E0-4F89-11D3-9A0C-0305E82C3301", "3f2504e0-4f89-11d3-9a0c-0305e82c3302"],
+  "dates": ["2026-01-02", "2026-01-02T10:00", "2024-02-29T23:59:59.1234567+02:00"],
+  "notDates": ["2026-02-30", "2026-01-02"],
+  "huge": 123456789012345678901234,
+  "emptyObject": {},
+  "carts": [{ "items": [{ "sku": "A", "qty": 1 }] }],
+  "wishlists": [{ "items": [{ "sku": "B", "note": "gift" }] }],
+  "orders": [{ "items": [{ "sku": "C", "qty": 2 }] }],
+  "list": { "list": 1 },
+  "dateTime": { "x": 1 }
+}

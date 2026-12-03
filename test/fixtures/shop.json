@@ -1,0 +1,29 @@
+{
+  "customers": [
+    { "id": "C001", "name": "Ada" },
+    { "id": "C005", "name": "Eva" }
+  ],
+  "products": [
+    { "id": "P100", "name": "Coffee", "unitPrice": 12.5 },
+    { "id": "P200", "name": "Mug", "unitPrice": 8.0 }
+  ],
+  "orders": [
+    {
+      "id": "O1001",
+      "customerId": "C001",
+      "placedAt": "2026-01-02T10:00:00Z",
+      "status": "Completed",
+      "items": [
+        { "productId": "P100", "quantity": 2 },
+        { "productId": "P200", "quantity": 1 }
+      ]
+    },
+    {
+      "id": "O1002",
+      "customerId": null,
+      "placedAt": null,
+      "status": "Unknown",
+      "items": null
+    }
+  ]
+}
