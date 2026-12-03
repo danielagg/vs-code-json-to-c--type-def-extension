@@ -1,7 +1,7 @@
 {
   "name": "json-to-csharp-records",
   "displayName": "JSON to C# Records",
-  "description": "Generate C# records (Types.cs) from a JSON file, inferring types and nullability from the data.",
+  "description": "Generate C# records and unions (Types.cs) from a JSON file, inferring types and nullability from the data.",
   "version": "0.1.1",
   "publisher": "danielagg",
   "license": "MIT",
@@ -19,6 +19,7 @@
     "csharp",
     "c#",
     "records",
+    "unions",
     "system.text.json",
     "codegen"
   ],

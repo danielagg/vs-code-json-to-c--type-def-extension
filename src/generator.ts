@@ -1,7 +1,7 @@
 import { Node, ParseError, parseTree, printParseErrorCode } from 'jsonc-parser';
 
 /**
- * Turns a JSON document into C# positional records.
+ * Turns a JSON document into C# positional records and unions.
  *
  * The JSON file is treated as the complete truth: every type and every `?` is derived
  * only from the values present in the file, and the rules mirror what
@@ -232,10 +232,26 @@ interface RecordProperty {
 }
 
 interface RecordDef {
+  kind: 'record';
   name: string;
   properties: RecordProperty[];
   signature: string;
 }
+
+interface UnionCase {
+  type: string;
+  tokens: string[];
+}
+
+interface UnionDef {
+  kind: 'union';
+  name: string;
+  cases: UnionCase[];
+  classifier?: string;
+  numericProbe?: string;
+}
+
+type TypeDef = RecordDef | UnionDef;
 
 /** Type names that would shadow the framework types the generated code relies on. */
 const RESERVED_TYPE_NAMES = new Set([
@@ -243,6 +259,9 @@ const RESERVED_TYPE_NAMES = new Set([
   'IReadOnlyList', 'List', 'JsonElement', 'JsonPropertyName', 'JsonPropertyNameAttribute',
   'DateTime', 'DateTimeOffset', 'Guid', 'Object', 'String', 'Boolean',
   'Int32', 'Int64', 'Double', 'Decimal', 'Nullable',
+  'Type', 'JsonSerializer', 'JsonSerializerOptions', 'Utf8JsonReader', 'JsonTokenType',
+  'JsonException', 'JsonUnion', 'JsonUnionAttribute', 'JsonTypeClassifier',
+  'JsonTypeClassifierFactory', 'JsonTypeClassifierContext',
 ]);
 
 /** Members every record already has; a property with one of these names would not compile. */
@@ -252,45 +271,88 @@ const RESERVED_MEMBER_NAMES = new Set([
 ]);
 
 class Resolver {
-  /** Records in output order; null marks a slot whose record turned out to be a duplicate. */
-  private readonly slots: (RecordDef | null)[] = [];
-  private readonly byName = new Map<string, RecordDef>();
+  /** Types in output order; null marks a slot whose record turned out to be a duplicate. */
+  private readonly slots: (TypeDef | null)[] = [];
+  private readonly usedNames = new Set<string>();
   /** "JsonName#signature" -> record name, so identical shapes under the same JSON name share a record. */
   private readonly byShape = new Map<string, string>();
+  private readonly byUnion = new Map<string, string>();
   readonly usings = new Set<string>();
 
   constructor(private readonly options: GeneratorOptions) {}
 
-  records(): RecordDef[] {
-    return this.slots.filter((r): r is RecordDef => r !== null);
+  types(): TypeDef[] {
+    return this.slots.filter((r): r is TypeDef => r !== null);
   }
 
   /** The non-nullable C# type for the values observed at a position. */
   typeOf(obs: Observed, nameHint: string, parentName: string): string {
-    const kinds =
-      (obs.bools > 0 ? 1 : 0) +
-      (obs.numbers ? 1 : 0) +
-      (obs.strings ? 1 : 0) +
-      (obs.object ? 1 : 0) +
-      (obs.array ? 1 : 0);
-
-    if (kinds === 0) return this.jsonElement(); // only nulls, or no values at all (e.g. `[]`)
-
-    if (kinds === 1) {
-      if (obs.bools > 0) return 'bool';
-      if (obs.numbers) return this.numberType(obs.numbers) ?? this.jsonElement();
-      if (obs.strings) return this.stringType(obs.strings);
-      if (obs.object) return this.recordFor(obs.object, nameHint, parentName);
-      if (obs.array) return this.listOf(obs.array, nameHint, parentName);
+    const cases: UnionCase[] = [];
+    let foldStrings = false;
+    if (obs.bools > 0) cases.push({ type: 'bool', tokens: ['True', 'False'] });
+    if (obs.numbers) {
+      // Keep Web's numeric-string conversion, including when other union cases exist.
+      // Numeric strings also widen the numeric case when some strings are nonnumeric.
+      const facts = obs.strings ? mergeNumberFacts(obs.numbers, obs.strings.numeric) : obs.numbers;
+      const mergedType = this.numberType(facts);
+      foldStrings = !!obs.strings?.allNumeric && mergedType !== null;
+      cases.push({
+        // An unreadable numeric string must not erase a known JSON number's type.
+        type: mergedType ?? this.numberType(obs.numbers) ?? this.jsonElement(),
+        tokens: foldStrings ? ['Number', 'String'] : ['Number'],
+      });
     }
+    if (obs.strings && !foldStrings) cases.push({ type: this.stringType(obs.strings), tokens: ['String'] });
+    if (obs.object) cases.push({ type: this.recordFor(obs.object, nameHint, parentName), tokens: ['StartObject'] });
+    if (obs.array) cases.push({ type: this.listOf(obs.array, nameHint, parentName), tokens: ['StartArray'] });
 
-    // Numbers mixed with strings: JsonSerializerOptions.Web reads numbers from strings,
-    // so this still works as long as every string is a plain number.
-    if (kinds === 2 && obs.numbers && obs.strings && obs.strings.allNumeric) {
-      return this.numberType(mergeNumberFacts(obs.numbers, obs.strings.numeric)) ?? this.jsonElement();
+    if (cases.length === 0) return this.jsonElement(); // only nulls, or no values at all (e.g. `[]`)
+    if (cases.length === 1) return cases[0].type;
+
+    const numericCase = cases.find((c) => c.tokens.includes('Number'));
+    // Web's numeric case also claims strings. Probe with the built-in serializer to
+    // select numbers it can read; leave other strings to the string/date/Guid case.
+    const numericProbe = obs.numbers && obs.strings && !foldStrings && numericCase?.type !== 'JsonElement'
+      ? numericCase?.type : undefined;
+    return this.unionFor(cases, nameHint, parentName, numericProbe);
+  }
+
+  private unionFor(cases: UnionCase[], nameHint: string, parentName: string, numericProbe?: string): string {
+    const desired = toIdentifier(nameHint, 'Type') + 'Value';
+    const signature = JSON.stringify([desired, cases, numericProbe]);
+    const existing = this.byUnion.get(signature);
+    if (existing) return existing;
+
+    const name = this.typeName(desired, parentName);
+    // JsonElement accepts every token kind, so it too needs explicit classification
+    // when it represents only an unrepresentable number alongside other cases.
+    const needsClassifier = !!numericProbe || cases.some((c) => c.type === 'JsonElement');
+    const classifier = needsClassifier ? this.typeName(name + 'Classifier', parentName) : undefined;
+    if (classifier) {
+      this.usings.add('System');
+      this.usings.add('System.Text.Json');
+      this.usings.add('System.Text.Json.Serialization');
     }
+    this.slots.push({ kind: 'union', name, cases, classifier, numericProbe });
+    this.byUnion.set(signature, name);
+    return name;
+  }
 
-    return this.jsonElement();
+  private typeName(desired: string, parentName: string, memberNames = new Set<string>()): string {
+    const isFree = (n: string) => !this.usedNames.has(n) && !RESERVED_TYPE_NAMES.has(n) && !memberNames.has(n);
+    let name = desired;
+    if (!isFree(name)) {
+      const prefixed = parentName + desired;
+      if (parentName && isFree(prefixed)) {
+        name = prefixed;
+      } else {
+        let i = 2;
+        while (!isFree(`${desired}${i}`)) i++;
+        name = `${desired}${i}`;
+      }
+    }
+    this.usedNames.add(name);
+    return name;
   }
 
   private jsonElement(): string {
@@ -360,22 +422,10 @@ class Resolver {
     const existing = this.byShape.get(shapeKey);
     if (existing) return existing;
 
-    // Otherwise pick a free name: Name, ParentName, Name2, Name3, ...
-    const isFree = (n: string) => !this.byName.has(n) && !RESERVED_TYPE_NAMES.has(n) && !memberNames.has(n);
-    let name = desired;
-    if (!isFree(name)) {
-      const prefixed = parentName + desired;
-      if (parentName && isFree(prefixed)) {
-        name = prefixed;
-      } else {
-        let i = 2;
-        while (!isFree(`${desired}${i}`)) i++;
-        name = `${desired}${i}`;
-      }
-    }
+    // Otherwise pick a free name shared by records, unions, and classifiers.
+    const name = this.typeName(desired, parentName, memberNames);
 
-    const record: RecordDef = { name, properties, signature };
-    this.byName.set(name, record);
+    const record: RecordDef = { kind: 'record', name, properties, signature };
     this.byShape.set(shapeKey, name);
     this.slots[slot] = record;
     return name;
@@ -437,7 +487,7 @@ function uniqueName(name: string, used: Set<string>): string {
 // 3. Emission.
 // ---------------------------------------------------------------------------
 
-function emit(records: RecordDef[], usings: Set<string>, options: GeneratorOptions): string {
+function emit(types: TypeDef[], usings: Set<string>, options: GeneratorOptions): string {
   const lines: string[] = [];
 
   const sortedUsings = [...usings].sort();
@@ -448,8 +498,14 @@ function emit(records: RecordDef[], usings: Set<string>, options: GeneratorOptio
     lines.push(`namespace ${options.namespace.trim()};`, '');
   }
 
-  records.forEach((record, i) => {
+  types.forEach((record, i) => {
     if (i > 0) lines.push('');
+    if (record.kind === 'union') {
+      if (record.classifier) lines.push(`[JsonUnion(TypeClassifier = typeof(${record.classifier}))]`);
+      lines.push(`public union ${record.name}(${record.cases.map((c) => c.type).join(', ')});`);
+      if (record.classifier) emitClassifier(record, lines);
+      return;
+    }
     if (record.properties.length === 0) {
       lines.push(`public record ${record.name}();`);
       return;
@@ -463,6 +519,46 @@ function emit(records: RecordDef[], usings: Set<string>, options: GeneratorOptio
   });
 
   return lines.join('\n') + '\n';
+}
+
+function emitClassifier(union: UnionDef, lines: string[]): void {
+  lines.push(
+    '',
+    `internal sealed class ${union.classifier} : JsonTypeClassifierFactory<${union.name}>`,
+    '{',
+    '    public override JsonTypeClassifier CreateJsonClassifier(',
+    '        JsonTypeClassifierContext context, JsonSerializerOptions options)',
+    '    {',
+    '        return (ref Utf8JsonReader reader) =>',
+    '        {',
+  );
+  if (union.numericProbe) {
+    lines.push(
+      '            if (reader.TokenType == JsonTokenType.String)',
+      '            {',
+      '                var probe = reader;',
+      '                try',
+      '                {',
+      `                    JsonSerializer.Deserialize<${union.numericProbe}>(ref probe, options);`,
+      `                    return typeof(${union.numericProbe});`,
+      '                }',
+      '                catch (JsonException) { }',
+      '            }',
+      '',
+    );
+  }
+  lines.push('            return reader.TokenType switch', '            {');
+  for (const c of union.cases) {
+    const tokens = c.tokens.map((t) => `JsonTokenType.${t}`).join(' or ');
+    lines.push(`                ${tokens} => typeof(${c.type}),`);
+  }
+  lines.push(
+    `                _ => throw new JsonException("Unexpected JSON token for ${union.name}."),`,
+    '            };',
+    '        };',
+    '    }',
+    '}',
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -489,6 +585,6 @@ export function generate(json: string, partialOptions: Partial<GeneratorOptions>
 
   const resolver = new Resolver(options);
   const rootType = resolver.typeOf(observed, options.rootTypeName, '') + (observed.nulls > 0 ? '?' : '');
-  const code = emit(resolver.records(), resolver.usings, options);
+  const code = emit(resolver.types(), resolver.usings, options);
   return { code, rootType };
 }

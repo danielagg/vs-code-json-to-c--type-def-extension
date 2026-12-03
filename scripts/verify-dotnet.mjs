@@ -1,4 +1,4 @@
-// Generates C# for every JSON file in test/fixtures, then compiles and runs a .NET program that
+// Generates C# for every fixture with each supported option profile, then compiles and runs a .NET program that
 // deserializes each fixture with JsonSerializerOptions.Web and AllowTrailingCommas, both with and without
 // RespectNullableAnnotations, so a wrong type or a missing `?` fails the run.
 import { execFileSync } from 'node:child_process';
@@ -17,14 +17,21 @@ rmSync(generated, { recursive: true, force: true });
 mkdirSync(generated, { recursive: true });
 
 const checks = [];
+const profiles = [
+  { suffix: '', options: {} },
+  { suffix: '_Configured', options: { collectionType: 'List', fractionalNumberType: 'decimal', dateType: 'DateTimeOffset' } },
+  { suffix: '_PlainStrings', options: { detectDates: false, detectGuids: false } },
+];
 for (const file of readdirSync(fixtures).filter((f) => f.endsWith('.json')).sort()) {
-  const ns = 'Fixture_' + file.replace(/\.json$/, '').replace(/[^A-Za-z0-9]/g, '_');
-  const { code, rootType } = generate(readFileSync(join(fixtures, file), 'utf8'), { namespace: ns });
-  writeFileSync(join(generated, `${ns}.cs`), code);
-  checks.push(`        Check<${qualify(rootType, ns)}>(${JSON.stringify(join(fixtures, file))});`);
+  for (const { suffix, options } of profiles) {
+    const ns = 'Fixture_' + file.replace(/\.json$/, '').replace(/[^A-Za-z0-9]/g, '_') + suffix;
+    const { code, rootType } = generate(readFileSync(join(fixtures, file), 'utf8'), { ...options, namespace: ns });
+    writeFileSync(join(generated, `${ns}.cs`), code);
+    checks.push(`        Check<${qualify(rootType, ns)}>(${JSON.stringify(join(fixtures, file))}, ${JSON.stringify(suffix || 'Default')});`);
+  }
 }
 
-// Record names in the root type expression need the fixture's namespace.
+// Generated record and union names in the root type expression need the fixture's namespace.
 function qualify(type, ns) {
   return type.replace(/\b([A-Z]\w*)\b/g, (m) =>
     ['IReadOnlyList', 'List', 'JsonElement', 'DateTime', 'DateTimeOffset', 'Guid'].includes(m) ? m : `${ns}.${m}`,
@@ -47,10 +54,14 @@ public static class Program
     public static int Main()
     {
 ${checks.join('\n')}
+        foreach (var options in new[] { Web, Strict })
+        {
+            Assertions.Run(${JSON.stringify(fixtures)}, options);
+        }
         return failures;
     }
 
-    static void Check<T>(string path)
+    static void Check<T>(string path, string profile)
     {
         var json = File.ReadAllText(path);
         foreach (var (label, options) in new[] { ("Web+AllowTrailingCommas", Web), ("Web+AllowTrailingCommas+RespectNullableAnnotations", Strict) })
@@ -58,12 +69,14 @@ ${checks.join('\n')}
             try
             {
                 var value = JsonSerializer.Deserialize<T>(json, options);
-                Console.WriteLine($"OK    {Path.GetFileName(path)} [{label}] -> {typeof(T).Name}");
+                var roundTrip = JsonSerializer.Serialize(value, options);
+                JsonSerializer.Deserialize<T>(roundTrip, options);
+                Console.WriteLine($"OK    {Path.GetFileName(path)} [{profile}, {label}] -> {typeof(T).Name}");
             }
             catch (Exception e)
             {
                 failures++;
-                Console.WriteLine($"FAIL  {Path.GetFileName(path)} [{label}]: {e.Message}");
+                Console.WriteLine($"FAIL  {Path.GetFileName(path)} [{profile}, {label}]: {e.Message}");
             }
         }
     }

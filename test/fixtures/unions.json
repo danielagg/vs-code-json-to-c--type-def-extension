@@ -1,0 +1,19 @@
+{
+  "numericStrings": [1, "2", 3.5, null],
+  "numericWithBoolean": [1, "2", true, false, null],
+  "numericWithText": [1, "3000000000", "One", null],
+  "decimalWithText": [1.5, "2.5", "€ 24,95"],
+  "allKinds": [true, 2, "3", "text", { "id": 1 }, [1, "2", "text"], null],
+  "onlyUnknown": [null, []],
+  "nested": [[{ "value": 1 }, "id", null], [{ "value": "2" }]],
+  "datesWithNumbers": [1, "2026-12-01T06:00:00Z"],
+  "guidsWithNumbers": [1, "3f2504e0-4f89-11d3-9a0c-0305e82c3301"],
+  "unknownNumbers": [1e1000, { "id": 1 }, "text"],
+  "unknownNumericStrings": [1e1000, "2", true],
+  "unreadableNumericStrings": [1, "1e1000", "text"],
+  "x": [1, "text"],
+  "xValue": { "id": 1 },
+  "xValueClassifier": { "id": 2 },
+  "jsonSerializer": { "id": 1 },
+  "jsonTypeClassifierFactory": { "id": 1 }
+}

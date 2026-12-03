@@ -22,7 +22,7 @@ jobs:
           cache: npm
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
       - run: npm ci
 
       - name: Check the tag matches package.json

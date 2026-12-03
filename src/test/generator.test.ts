@@ -43,14 +43,85 @@ test('numbers and numeric strings merge the way JsonSerializerOptions.Web reads 
   const body = (values: string) => recordBody(generate(`{"x":[${values}]}`).code, 'Root')[0];
   assert.equal(body('1, 2'), 'IReadOnlyList<int> X');
   assert.equal(body('1, "1"'), 'IReadOnlyList<int> X');
-  assert.equal(body('1, "1", "One"'), 'IReadOnlyList<JsonElement> X');
+  assert.equal(body('1, "1", "One"'), 'IReadOnlyList<XValue> X');
   assert.equal(body('"1", "2"'), 'IReadOnlyList<string> X'); // only strings in the file: it is a string
   assert.equal(body('8.0'), 'IReadOnlyList<double> X'); // raw text matters: 8.0 is not an int to STJ
   assert.equal(body('1, 2.5'), 'IReadOnlyList<double> X');
   assert.equal(body('3000000000'), 'IReadOnlyList<long> X');
-  assert.equal(body('true, "true"'), 'IReadOnlyList<JsonElement> X'); // Web does not read bools from strings
+  assert.equal(body('true, "true"'), 'IReadOnlyList<XValue> X'); // Web does not read bools from strings
   assert.equal(body('1, null'), 'IReadOnlyList<int?> X');
   assert.equal(body(''), 'IReadOnlyList<JsonElement> X');
+});
+
+test('numeric strings keep a single numeric type even alongside other union cases', () => {
+  const { code } = generate('{"x":[1,"2",true,null]}');
+  assert.deepEqual(recordBody(code, 'Root'), ['IReadOnlyList<XValue?> X']);
+  assert.match(code, /public union XValue\(bool, int\);/);
+  assert.doesNotMatch(code, /Classifier|JsonElement|Strict/);
+  assert.deepEqual(recordBody(generate('{"x":[1,"2",null]}').code, 'Root'), ['IReadOnlyList<int?> X']);
+});
+
+test('number/text unions probe with the Web serializer and include numeric strings when widening', () => {
+  const { code } = generate('{"x":[1,"3000000000","One"]}');
+  assert.match(code, /public union XValue\(long, string\);/);
+  assert.match(code, /\[JsonUnion\(TypeClassifier = typeof\(XValueClassifier\)\)\]/);
+  assert.match(code, /JsonSerializer\.Deserialize<long>\(ref probe, options\)/);
+  assert.match(code, /JsonTokenType\.String => typeof\(string\)/);
+  assert.doesNotMatch(code, /JsonNumberHandling\.Strict|JsonElement/);
+});
+
+test('the legacy export keeps records through mixed orders and mixed item shapes', () => {
+  const { code } = generate(fixture('legacy-orders.json'));
+  assert.deepEqual(recordBody(code, 'Root'), ['Export Export', 'IReadOnlyList<OrdersValue?> Orders']);
+  assert.match(code, /public union OrdersValue\(string, Orders\);/);
+  assert.match(code, /public union ItemsValue\(Items, IReadOnlyList<OrdersItems>\);/);
+  assert.match(code, /public union CreatedAtValue\(long, string\);/);
+  assert.match(code, /public union UnitPriceValue\(double, string\);/);
+  assert.match(code, /public union TotalValue\(double, string\);/);
+  assert.ok(recordBody(code, 'Orders').includes('Customer? Customer'));
+  assert.ok(recordBody(code, 'Orders').includes('ItemsValue? Items'));
+  assert.ok(recordBody(code, 'OrdersItems').includes('double Quantity'));
+  assert.deepEqual(recordBody(code, 'Customer'), ['string Name', 'string Email', 'string Country']);
+  assert.doesNotMatch(code, /JsonElement/);
+});
+
+test('root and nested arrays can contain unions, and unions reuse identical shapes', () => {
+  const { code, rootType } = generate('[{"x":[1,"text"]},"id",null]');
+  assert.equal(rootType, 'IReadOnlyList<RootValue?>');
+  assert.match(code, /public union RootValue\(string, Root\);/);
+  assert.deepEqual(recordBody(code, 'Root'), ['IReadOnlyList<XValue> X']);
+  const shared = generate('{"a":{"x":[1,"a"]},"b":{"x":[2,"b"]}}').code;
+  assert.equal(shared.match(/public union XValue\(/g)?.length, 1);
+});
+
+test('records, unions, classifiers, and framework types share safe type names', () => {
+  const { code } = generate(fixture('unions.json'));
+  assert.match(code, /public union XValue\(int, string\);/);
+  assert.match(code, /public record RootXValue\(/);
+  assert.match(code, /public record RootXValueClassifier\(/);
+  const names = [...code.matchAll(/(?:public record|public union|internal sealed class) (\w+)/g)].map((m) => m[1]);
+  assert.equal(new Set(names).size, names.length);
+});
+
+test('union cases honor collection, number, date, and GUID options', () => {
+  const input = '{"x":[1.5,"text"],"y":[1,"2026-12-01T06:00:00Z"],"z":[[],{}]}';
+  const { code } = generate(input, { collectionType: 'List', fractionalNumberType: 'decimal', dateType: 'DateTimeOffset' });
+  assert.match(code, /public union XValue\(decimal, string\);/);
+  assert.match(code, /public union YValue\(int, DateTimeOffset\);/);
+  assert.match(code, /public union ZValue\(Z, List<JsonElement>\);/);
+  const noDates = generate(input, { detectDates: false }).code;
+  assert.match(noDates, /public union YValue\(int, string\);/);
+});
+
+test('JsonElement stays at positions with no known type, including unrepresentable numbers', () => {
+  const { code } = generate('{"x":[{"unknown":null},"id"],"empty":[],"big":[1e1000,true]}');
+  assert.deepEqual(recordBody(code, 'X'), ['JsonElement? Unknown']);
+  assert.match(code, /IReadOnlyList<JsonElement> Empty/);
+  assert.match(code, /public union BigValue\(bool, JsonElement\);/);
+  assert.match(code, /JsonTokenType.Number => typeof\(JsonElement\)/);
+  const knownNumbers = generate('{"x":[1,"1e1000","text"]}').code;
+  assert.match(knownNumbers, /public union XValue\(int, string\);/);
+  assert.doesNotMatch(knownNumbers, /JsonElement/);
 });
 
 test('nullability comes from nulls and from missing properties', () => {
