@@ -1,5 +1,5 @@
 // Generates C# for every JSON file in test/fixtures, then compiles and runs a .NET program that
-// deserializes each fixture with JsonSerializerOptions.Web, both as-is and with
+// deserializes each fixture with JsonSerializerOptions.Web and AllowTrailingCommas, both with and without
 // RespectNullableAnnotations, so a wrong type or a missing `?` fails the run.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -40,7 +40,8 @@ using System.Text.Json;
 
 public static class Program
 {
-    static readonly JsonSerializerOptions Strict = new(JsonSerializerOptions.Web) { RespectNullableAnnotations = true };
+    static readonly JsonSerializerOptions Web = new(JsonSerializerOptions.Web) { AllowTrailingCommas = true };
+    static readonly JsonSerializerOptions Strict = new(Web) { RespectNullableAnnotations = true };
     static int failures;
 
     public static int Main()
@@ -52,7 +53,7 @@ ${checks.join('\n')}
     static void Check<T>(string path)
     {
         var json = File.ReadAllText(path);
-        foreach (var (label, options) in new[] { ("Web", JsonSerializerOptions.Web), ("Web+RespectNullableAnnotations", Strict) })
+        foreach (var (label, options) in new[] { ("Web+AllowTrailingCommas", Web), ("Web+AllowTrailingCommas+RespectNullableAnnotations", Strict) })
         {
             try
             {

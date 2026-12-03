@@ -473,9 +473,9 @@ export function generate(json: string, partialOptions: Partial<GeneratorOptions>
   const options: GeneratorOptions = { ...defaultOptions, ...partialOptions };
   if (!options.rootTypeName.trim()) options.rootTypeName = defaultOptions.rootTypeName;
 
-  // Parse strictly: JsonSerializerOptions.Web rejects comments and trailing commas too.
+  // Accept trailing commas without changing string contents or raw number text.
   const errors: ParseError[] = [];
-  const root = parseTree(json, errors, { disallowComments: true, allowTrailingComma: false });
+  const root = parseTree(json, errors, { disallowComments: true, allowTrailingComma: true });
   if (errors.length || !root) {
     throw new JsonSyntaxError(
       errors.length

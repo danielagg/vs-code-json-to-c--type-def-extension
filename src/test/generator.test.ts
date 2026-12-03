@@ -80,9 +80,37 @@ test('a root array deserializes as a list', () => {
   assert.equal(generate(fixture('root-array.json')).rootType, 'IReadOnlyList<Root>');
 });
 
-test('invalid JSON reports where', () => {
-  assert.throws(() => generate('{"a": 1,}'), JsonSyntaxError);
-  assert.throws(() => generate('// comment\n{}'), JsonSyntaxError);
+test('trailing commas in the users example preserve escaped quotes and optional properties', () => {
+  const { code, rootType } = generate(fixture('trailing-commas.json'));
+  assert.equal(rootType, 'Root');
+  assert.deepEqual(recordBody(code, 'Root'), ['IReadOnlyList<Users> Users']);
+  assert.deepEqual(recordBody(code, 'Users'), ['int Id', 'string Name', 'string? Notes']);
+  assert.equal(code, generate(JSON.stringify({ users: [
+    { id: 1, name: 'John Doe', notes: 'Hello ", there!' },
+    { id: 2, name: 'Jane Doe' },
+  ] })).code);
+});
+
+test('trailing commas work in objects, root arrays and nested collections', () => {
+  for (const [input, strict] of [
+    ['{"a": 1, \r\n\t}', '{"a": 1}'],
+    ['[{"id": 1,}, {"id": 2,},]', '[{"id": 1}, {"id": 2}]'],
+    ['{"groups": [{"values": [8.0,],},],}', '{"groups": [{"values": [8.0]}]}'],
+    [String.raw`{"quote\",]}": "Hello \",]}",}`, String.raw`{"quote\",]}": "Hello \",]}"}`],
+  ]) {
+    assert.deepEqual(generate(input), generate(strict), input);
+  }
+});
+
+test('invalid JSON still reports syntax issues', () => {
+  for (const input of ['{"a": 1,,}', '[1,,]', '[,]', '{,}', '{"a":}', '{"a":1', '{} {}', '// comment\n{}', '{/* comment */"a":1}']) {
+    assert.throws(() => generate(input), (error: unknown) => {
+      assert.ok(error instanceof JsonSyntaxError);
+      assert.ok(error.issues.length > 0);
+      assert.equal(typeof error.issues[0].offset, 'number');
+      return true;
+    }, input);
+  }
 });
 
 test('keys that differ only in case become one property, as Web matching does at runtime', () => {

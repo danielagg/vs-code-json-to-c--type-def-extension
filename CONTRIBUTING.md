@@ -4,7 +4,7 @@
 npm install
 npm test               # unit tests for the generator
 npm run verify:dotnet  # compiles the generated C# for every test/fixtures/*.json and deserializes
-                       # each file with it (needs the .NET 10 SDK)
+                       # each file with AllowTrailingCommas enabled (needs the .NET 10 SDK)
 npm run package        # builds a .vsix
 ```
 

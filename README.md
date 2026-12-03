@@ -16,6 +16,14 @@ Then read the file with:
 var root = JsonSerializer.Deserialize<Root>(json, JsonSerializerOptions.Web);
 ```
 
+Trailing commas in objects and arrays are supported. To deserialize a file containing them, enable
+`AllowTrailingCommas`:
+
+```csharp
+var options = new JsonSerializerOptions(JsonSerializerOptions.Web) { AllowTrailingCommas = true };
+var root = JsonSerializer.Deserialize<Root>(json, options);
+```
+
 ## Example
 
 This JSON:
@@ -94,7 +102,7 @@ The JSON file is treated as the complete truth: types come only from the values 
 - The generated code uses nullable annotations (`string?`), so enable them in your project:
   `<Nullable>enable</Nullable>`.
 - `JsonSerializerOptions.Web` needs .NET 9 or later.
-- The JSON must be strict: no comments and no trailing commas. `JsonSerializerOptions.Web` rejects them too.
+- JSON comments are not supported.
 
 ## Settings
 
