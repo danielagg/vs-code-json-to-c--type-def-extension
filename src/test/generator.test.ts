@@ -84,3 +84,21 @@ test('invalid JSON reports where', () => {
   assert.throws(() => generate('{"a": 1,}'), JsonSyntaxError);
   assert.throws(() => generate('// comment\n{}'), JsonSyntaxError);
 });
+
+test('keys that differ only in case become one property, as Web matching does at runtime', () => {
+  const { code } = generate('{"a":[{"id":1},{"Id":2},{"ID":null}],"b":{"x":1,"X":"2"}}');
+  assert.deepEqual(recordBody(code, 'A'), ['int? Id']);
+  assert.deepEqual(recordBody(code, 'B'), ['int X']);
+  assert.doesNotMatch(code, /Id2|X2/);
+});
+
+test('property names are escaped as C# string literals', () => {
+  // String.raw: the backslashes below are exactly what is in the JSON and in the C# source.
+  const { code } = generate(String.raw`{"a\u2028b":1,"c\u0085d":2,"q\"\\":3,"n\nl":4}`);
+  assert.deepEqual(recordBody(code, 'Root'), [
+    String.raw`[property: JsonPropertyName("a\u2028b")] int AB`,
+    String.raw`[property: JsonPropertyName("c\u0085d")] int CD`,
+    String.raw`[property: JsonPropertyName("q\"\\")] int Q`,
+    String.raw`[property: JsonPropertyName("n\u000Al")] int NL`,
+  ]);
+});

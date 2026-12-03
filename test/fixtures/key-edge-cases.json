@@ -1,0 +1,11 @@
+{
+  "people": [
+    { "id": 1, "Name": "Ada" },
+    { "Id": 2, "name": "Eva", "NAME": "Eva again" }
+  ],
+  "line sep": 1,
+  "next\u0085line": 2,
+  "quote\"and\\backslash": 3,
+  "new\nline": 4,
+  "emoji😀key": 5
+}
